@@ -30,4 +30,4 @@ Enter a username, then use `chat`, `users`, `history`, `help`, or `exit`.
 Python 3 · sockets (UDP/TCP) · threading · `pyDes` (Triple DES)
 
 ## Note on security
-The Diffie-Hellman implementation here uses a small prime for demonstration purposes and is **not cryptographically secure** — see `SORUNLAR.md` for details. This project demonstrates the DH/encryption workflow rather than providing production-grade security.
+The Diffie-Hellman implementation here uses a small prime for demonstration purposes and is **not cryptographically secure**. This project demonstrates the DH/encryption workflow rather than providing production-grade security.
