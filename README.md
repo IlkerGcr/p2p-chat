@@ -22,7 +22,8 @@ $ p2pchat --username ilker
 ```bash
 git clone https://github.com/IlkerGcr/p2p-chat.git
 cd p2p-chat
-python -m venv .venv && .venv/bin/activate      # Windows: .venv\Scripts\activate
+python -m venv .venv
+source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -e .
 p2pchat --username ilker
 ```

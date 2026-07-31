@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import socket
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -16,13 +17,22 @@ from p2pchat.session import Session
 from p2pchat.trust import TrustResult, TrustVerdict
 
 TIMEOUT = 5.0
-_next_port = 47100
+
+
+def _free_port(kind: int) -> int:
+    """Bind to port 0 and let the OS pick, then hand the number back."""
+    with socket.socket(socket.AF_INET, kind) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
 
 def allocate_ports() -> tuple[int, int]:
-    global _next_port
-    _next_port += 2
-    return _next_port, _next_port + 1
+    """A free TCP port and a free UDP port.
+
+    Hard-coded port numbers fail whenever something else on the machine happens to
+    hold one -- a flake that never appears on a laptop and shows up on CI.
+    """
+    return _free_port(socket.SOCK_STREAM), _free_port(socket.SOCK_DGRAM)
 
 
 class RecordingEvents:
