@@ -1,5 +1,9 @@
 """In-memory registry of peers seen on the network.
 
+Peers are keyed by ``address:chat_port`` rather than by address alone. An address is
+not a unique identifier for a peer: two instances on one machine announce from the
+same IP, and keying on that alone makes the second one silently evict the first.
+
 The registry is plain in-memory state owned by the single asyncio event loop. There is
 no lock because there is no concurrency to guard against: coroutines only yield at
 ``await`` points, and none of these methods await.
@@ -32,13 +36,18 @@ class Peer:
     verified_fingerprint: str | None = None
     last_seen: float = field(default_factory=time.monotonic)
 
+    @property
+    def key(self) -> str:
+        """What the registry files this peer under, and how a user can name it."""
+        return f"{self.address}:{self.chat_port}"
+
     def status(self, *, away_after: float, now: float | None = None) -> PeerStatus:
         elapsed = (time.monotonic() if now is None else now) - self.last_seen
         return PeerStatus.ONLINE if elapsed <= away_after else PeerStatus.AWAY
 
 
 class PeerRegistry:
-    """Tracks who is on the network, keyed by IP address."""
+    """Tracks who is on the network, keyed by ``address:chat_port``."""
 
     def __init__(self, *, away_after: float, forget_after: float) -> None:
         self._peers: dict[str, Peer] = {}
@@ -60,7 +69,8 @@ class PeerRegistry:
         fingerprint: str | None = None,
     ) -> tuple[Peer, bool]:
         """Record an announcement. Returns the peer and whether it is newly seen."""
-        existing = self._peers.get(address)
+        key = f"{address}:{chat_port}"
+        existing = self._peers.get(key)
         if existing is None:
             peer = Peer(
                 address=address,
@@ -68,17 +78,21 @@ class PeerRegistry:
                 chat_port=chat_port,
                 claimed_fingerprint=fingerprint,
             )
-            self._peers[address] = peer
+            self._peers[key] = peer
             return peer, True
 
         existing.username = username
-        existing.chat_port = chat_port
         existing.claimed_fingerprint = fingerprint
         existing.last_seen = time.monotonic()
         return existing, False
 
-    def get(self, address: str) -> Peer | None:
-        return self._peers.get(address)
+    def get(self, key: str) -> Peer | None:
+        """Look up by the exact ``address:chat_port`` key."""
+        return self._peers.get(key)
+
+    def find_by_address(self, address: str) -> list[Peer]:
+        """Every peer announcing from ``address``, which may be more than one."""
+        return [p for p in self._peers.values() if p.address == address]
 
     def find_by_username(self, username: str) -> list[Peer]:
         """All peers announcing ``username``.
@@ -90,10 +104,20 @@ class PeerRegistry:
         target = username.casefold()
         return [p for p in self._peers.values() if p.username.casefold() == target]
 
-    def mark_verified(self, address: str, fingerprint: str) -> None:
-        peer = self._peers.get(address)
-        if peer is not None:
-            peer.verified_fingerprint = fingerprint
+    def mark_verified(self, address: str, username: str, fingerprint: str) -> int:
+        """Record a fingerprint proven by a handshake. Returns how many entries matched.
+
+        A completed handshake tells us the peer's address and its authenticated
+        username, but not which port it advertises, so this matches on both rather
+        than on the registry key.
+        """
+        target = username.casefold()
+        matched = 0
+        for peer in self._peers.values():
+            if peer.address == address and peer.username.casefold() == target:
+                peer.verified_fingerprint = fingerprint
+                matched += 1
+        return matched
 
     def active(self) -> list[Peer]:
         """Peers still worth showing, most recently seen first."""
@@ -104,7 +128,7 @@ class PeerRegistry:
         now = time.monotonic()
         stale = [p for p in self._peers.values() if now - p.last_seen > self._forget_after]
         for peer in stale:
-            del self._peers[peer.address]
+            del self._peers[peer.key]
         return stale
 
     def status_of(self, peer: Peer) -> PeerStatus:

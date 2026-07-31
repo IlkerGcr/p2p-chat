@@ -138,17 +138,31 @@ class ChatNode:
     # --------------------------------------------------------------- outbound
 
     def resolve(self, target: str) -> Peer | None:
-        """Look up a peer by username, falling back to a literal address."""
+        """Look up a peer by username, by ``address:port``, or by bare address."""
         matches = self.registry.find_by_username(target)
         if len(matches) == 1:
             return matches[0]
         if len(matches) > 1:
-            addresses = ", ".join(p.address for p in matches)
+            keys = ", ".join(p.key for p in matches)
             raise LookupError(
-                f"{len(matches)} hosts claim the name {target!r} ({addresses}). "
-                "Connect by address instead."
+                f"{len(matches)} peers claim the name {target!r} ({keys}). "
+                "Connect by address:port instead."
             )
-        return self.registry.get(target)
+
+        exact = self.registry.get(target)
+        if exact is not None:
+            return exact
+
+        # A bare address is only unambiguous when one peer is announcing from it.
+        at_address = self.registry.find_by_address(target)
+        if len(at_address) == 1:
+            return at_address[0]
+        if len(at_address) > 1:
+            keys = ", ".join(p.key for p in at_address)
+            raise LookupError(
+                f"{len(at_address)} peers are announcing from {target} ({keys}). Include the port."
+            )
+        return None
 
     async def connect(self, target: str) -> Session:
         """Open (or reuse) an authenticated session with ``target``."""
@@ -156,9 +170,12 @@ class ChatNode:
         if peer is None:
             raise LookupError(f"no peer named {target!r} has been discovered")
 
-        existing = self.sessions.get(peer.address)
-        if existing is not None and not existing.closed:
-            return existing
+        # Sessions are keyed by proven identity, so we can only reuse one if a
+        # previous handshake already told us who lives at this address.
+        if peer.verified_fingerprint is not None:
+            existing = self.sessions.get(peer.verified_fingerprint)
+            if existing is not None and not existing.closed:
+                return existing
 
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection(peer.address, peer.chat_port),
@@ -191,13 +208,16 @@ class ChatNode:
     # ---------------------------------------------------------------- plumbing
 
     async def _register(self, session: Session, *, incoming: bool) -> None:
-        previous = self.sessions.get(session.address)
+        # Keyed by the identity the handshake proved, not by address. Two peers can
+        # share an address, and one peer can change address without changing identity.
+        key = session.credentials.fingerprint
+        previous = self.sessions.get(key)
         if previous is not None and previous is not session and not previous.closed:
             await previous.close(notify=False)
 
-        self.sessions[session.address] = session
-        self.registry.mark_verified(session.address, session.credentials.fingerprint)
-        trust = self.trust.check(session.username, session.credentials.fingerprint)
+        self.sessions[key] = session
+        self.registry.mark_verified(session.address, session.username, key)
+        trust = self.trust.check(session.username, key)
         session.start(self._on_message, self._on_close)
         self.events.session_opened(session, trust, incoming)
 
@@ -206,8 +226,10 @@ class ChatNode:
         self.events.message_received(session, text)
 
     async def _on_close(self, session: Session) -> None:
-        if self.sessions.get(session.address) is session:
-            del self.sessions[session.address]
+        key = session.credentials.fingerprint
+        # Only drop it if it is still ours: a reconnect may already have replaced it.
+        if self.sessions.get(key) is session:
+            del self.sessions[key]
         self.events.session_closed(session)
 
     def credentials_for(self, target: str) -> PeerCredentials | None:

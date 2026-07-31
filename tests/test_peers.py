@@ -29,7 +29,7 @@ def test_first_sighting_is_reported_as_new(registry: PeerRegistry) -> None:
 def test_username_change_is_tracked(registry: PeerRegistry) -> None:
     registry.observe("10.0.0.5", "ayse", 6001)
     registry.observe("10.0.0.5", "ayse-laptop", 6001)
-    assert registry.get("10.0.0.5").username == "ayse-laptop"  # type: ignore[union-attr]
+    assert registry.get("10.0.0.5:6001").username == "ayse-laptop"  # type: ignore[union-attr]
 
 
 def test_status_flips_to_away_after_the_window(registry: PeerRegistry) -> None:
@@ -46,8 +46,8 @@ def test_prune_drops_only_silent_peers(registry: PeerRegistry) -> None:
 
     dropped = registry.prune()
     assert [p.username for p in dropped] == ["stale"]
-    assert registry.get("10.0.0.5") is fresh
-    assert registry.get("10.0.0.6") is None
+    assert registry.get("10.0.0.5:6001") is fresh
+    assert registry.get("10.0.0.6:6001") is None
 
 
 def test_lookup_is_case_insensitive(registry: PeerRegistry) -> None:
@@ -71,17 +71,62 @@ def test_iteration_tolerates_mutation(registry: PeerRegistry) -> None:
     for peer in registry:
         registry.observe("10.0.1.1", "newcomer", 6001)
         peer.last_seen = 0.0
-    assert registry.get("10.0.1.1") is not None
+    assert registry.get("10.0.1.1:6001") is not None
+
+
+def test_two_peers_on_one_host_both_survive(registry: PeerRegistry) -> None:
+    """Keying on address alone made the second instance evict the first."""
+    first, _ = registry.observe("10.0.0.5", "ayse", 6001)
+    second, _ = registry.observe("10.0.0.5", "mehmet", 7001)
+
+    assert len(registry) == 2
+    assert registry.get("10.0.0.5:6001") is first
+    assert registry.get("10.0.0.5:7001") is second
+    assert {p.username for p in registry.active()} == {"ayse", "mehmet"}
+
+
+def test_peer_key_is_address_and_port(registry: PeerRegistry) -> None:
+    peer, _ = registry.observe("10.0.0.5", "ayse", 6001)
+    assert peer.key == "10.0.0.5:6001"
+
+
+def test_find_by_address_returns_every_peer_there(registry: PeerRegistry) -> None:
+    registry.observe("10.0.0.5", "ayse", 6001)
+    registry.observe("10.0.0.5", "mehmet", 7001)
+    registry.observe("10.0.0.9", "zeynep", 6001)
+
+    assert len(registry.find_by_address("10.0.0.5")) == 2
+    assert len(registry.find_by_address("10.0.0.9")) == 1
+    assert registry.find_by_address("10.0.0.99") == []
+
+
+def test_prune_removes_the_right_entry_when_a_host_has_two(registry: PeerRegistry) -> None:
+    keep, _ = registry.observe("10.0.0.5", "ayse", 6001)
+    drop, _ = registry.observe("10.0.0.5", "mehmet", 7001)
+    drop.last_seen = time.monotonic() - 3600
+
+    assert [p.username for p in registry.prune()] == ["mehmet"]
+    assert registry.get("10.0.0.5:6001") is keep
+    assert registry.get("10.0.0.5:7001") is None
+
+
+def test_mark_verified_only_touches_the_matching_username(registry: PeerRegistry) -> None:
+    registry.observe("10.0.0.5", "ayse", 6001)
+    registry.observe("10.0.0.5", "mehmet", 7001)
+
+    assert registry.mark_verified("10.0.0.5", "ayse", "AAAA") == 1
+    assert registry.get("10.0.0.5:6001").verified_fingerprint == "AAAA"  # type: ignore[union-attr]
+    assert registry.get("10.0.0.5:7001").verified_fingerprint is None  # type: ignore[union-attr]
 
 
 def test_verified_fingerprint_is_recorded(registry: PeerRegistry) -> None:
     registry.observe("10.0.0.5", "ayse", 6001, fingerprint="AAAA BBBB CCCC DDDD")
-    peer = registry.get("10.0.0.5")
+    peer = registry.get("10.0.0.5:6001")
     assert peer is not None
     assert peer.claimed_fingerprint == "AAAA BBBB CCCC DDDD"
     assert peer.verified_fingerprint is None
 
-    registry.mark_verified("10.0.0.5", "AAAA BBBB CCCC DDDD")
+    registry.mark_verified("10.0.0.5", "ayse", "AAAA BBBB CCCC DDDD")
     assert peer.verified_fingerprint == "AAAA BBBB CCCC DDDD"
 
 
@@ -109,7 +154,7 @@ def announcement(**overrides: object) -> bytes:
 
 def test_valid_announcement_registers_a_peer(registry: PeerRegistry) -> None:
     make_service(registry)._handle_datagram(announcement(), "10.0.0.5")
-    peer = registry.get("10.0.0.5")
+    peer = registry.get("10.0.0.5:6001")
     assert peer is not None and peer.username == "ayse"
 
 
@@ -144,8 +189,20 @@ def test_malformed_announcements_are_ignored(registry: PeerRegistry, datagram: b
 
 def test_overlong_username_is_truncated(registry: PeerRegistry) -> None:
     make_service(registry)._handle_datagram(announcement(username="x" * 500), "10.0.0.5")
-    peer = registry.get("10.0.0.5")
+    peer = registry.get("10.0.0.5:6001")
     assert peer is not None and len(peer.username) == 64
+
+
+def test_two_announcements_from_one_address_register_separately(
+    registry: PeerRegistry,
+) -> None:
+    """Two instances on one machine broadcast from the same IP; both must appear."""
+    service = make_service(registry)
+    service._handle_datagram(announcement(username="ayse", chat_port=6001), "10.0.0.5")
+    service._handle_datagram(announcement(username="mehmet", chat_port=7001), "10.0.0.5")
+
+    assert len(registry) == 2
+    assert {p.username for p in registry.find_by_address("10.0.0.5")} == {"ayse", "mehmet"}
 
 
 def test_join_callback_fires_once_per_peer(registry: PeerRegistry) -> None:

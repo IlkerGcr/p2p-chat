@@ -247,6 +247,53 @@ async def test_garbage_connection_is_rejected_without_killing_the_node(
         assert any("Rejected" in n for n in bob_events.notices)
 
 
+async def test_one_node_holds_sessions_with_two_peers_on_the_same_host(
+    tmp_path: Path, ports: tuple[int, int, int, int]
+) -> None:
+    """Sessions are keyed by proven identity, so a shared address is not a collision."""
+    a_chat, a_disc, b_chat, b_disc = ports
+    c_chat, c_disc = allocate_ports()
+    events_a, events_b, events_c = RecordingEvents(), RecordingEvents(), RecordingEvents()
+
+    async with (
+        running(make_config(tmp_path, "alice", a_chat, a_disc), events_a) as alice,
+        running(make_config(tmp_path, "bob", b_chat, b_disc), events_b) as bob,
+        running(make_config(tmp_path, "carol", c_chat, c_disc), events_c) as carol,
+    ):
+        introduce(alice, bob)
+        introduce(alice, carol)
+        assert len(alice.registry) == 2
+
+        await alice.send("bob", "merhaba bob")
+        await events_b.wait_for_message()
+        await alice.send("carol", "merhaba carol")
+        await events_c.wait_for_message()
+
+        # Both peers live at 127.0.0.1; neither may evict the other.
+        assert len(alice.sessions) == 2
+        assert events_b.messages == [("alice", "merhaba bob")]
+        assert events_c.messages == [("alice", "merhaba carol")]
+
+        fingerprints = {s.credentials.fingerprint for s in alice.sessions.values()}
+        assert fingerprints == set(alice.sessions)
+        assert len(fingerprints) == 2
+
+
+async def test_bare_address_is_rejected_when_it_is_ambiguous(
+    tmp_path: Path, ports: tuple[int, int, int, int]
+) -> None:
+    a_chat, a_disc, _, _ = ports
+    async with running(make_config(tmp_path, "alice", a_chat, a_disc), RecordingEvents()) as alice:
+        alice.registry.observe("10.0.0.1", "bob", 6001)
+        alice.registry.observe("10.0.0.1", "carol", 7001)
+
+        with pytest.raises(LookupError, match="announcing from"):
+            await alice.connect("10.0.0.1")
+
+        # Naming the port resolves it -- the connection then fails on its own terms.
+        assert alice.resolve("10.0.0.1:7001") is not None
+
+
 async def test_connecting_to_an_unknown_user_fails_clearly(
     tmp_path: Path, ports: tuple[int, int, int, int]
 ) -> None:

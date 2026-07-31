@@ -161,7 +161,7 @@ class ConsoleUI:
             marker = "online" if status is PeerStatus.ONLINE else "away  "
             verified = peer.verified_fingerprint
             tag = f"verified {verified}" if verified else "not yet authenticated"
-            self.info(f"{marker}  {peer.username:<16} {peer.address:<15} {tag}")
+            self.info(f"{marker}  {peer.username:<16} {peer.key:<21} {tag}")
 
     async def _cmd_sessions(self, node: ChatNode) -> None:
         if not node.sessions:
@@ -171,7 +171,8 @@ class ConsoleUI:
             active = " (active)" if self.active == session.username else ""
             self.info(
                 f"{session.username:<16} {session.address:<15} "
-                f"code {session.credentials.session_code}{active}"
+                f"{session.credentials.fingerprint}  code {session.credentials.session_code}"
+                f"{active}"
             )
 
     async def _cmd_verify(self, node: ChatNode, target: str | None) -> None:
