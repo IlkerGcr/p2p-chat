@@ -1,0 +1,4 @@
+# Normalise to LF in the repository so Windows and Linux CI agree on formatting.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
