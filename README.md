@@ -1,5 +1,7 @@
 # p2p-chat
 
+[![CI](https://github.com/IlkerGcr/p2p-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/IlkerGcr/p2p-chat/actions/workflows/ci.yml)
+
 Serverless LAN chat with authenticated end-to-end encryption. Peers find each other
 over UDP broadcast, authenticate with long-term Ed25519 identity keys, and exchange
 messages over an AES-256-GCM channel keyed by an ephemeral X25519 exchange. No
